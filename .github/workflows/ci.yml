@@ -9,7 +9,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: npm 
+      - run: npm ci
       - run: npx prisma generate
       - run: npm run build
       - run: npm test
