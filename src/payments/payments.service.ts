@@ -1,17 +1,34 @@
-import { ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { Merchant, Prisma } from '@prisma/client';
-import { IdempotencyService } from '../idempotency/idempotency.service';
-import { BankOutcome, MockBankService } from '../mock-bank/mock-bank.service';
-import { PrismaService } from '../prisma/prisma.service';
-import { CreatePaymentInput } from './create-payment.schema';
-import { PaymentStatus, assertTransition } from './payment-state-machine';
-import { PublicPayment, toPublicPayment } from './payment.serializer';
+import {
+  ConflictException,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from "@nestjs/common";
+import { Merchant, Prisma } from "@prisma/client";
+import { IdempotencyService } from "../idempotency/idempotency.service";
+import { BankOutcome, MockBankService } from "../mock-bank/mock-bank.service";
+import { PrismaService } from "../prisma/prisma.service";
+import { CreatePaymentInput } from "./create-payment.schema";
+import { PublicPayment, toPublicPayment } from "./payment.serializer";
+import { postCapture } from "../ledger/post-capture";
+import {
+  PaymentStatus,
+  assertTransition,
+  canTransition,
+} from "./payment-state-machine";
 
 export interface CreatePaymentCommand {
   merchant: Merchant;
   idempotencyKey: string;
   requestHash: string;
   input: CreatePaymentInput;
+}
+
+export interface CapturePaymentCommand {
+  merchantId: string;
+  paymentId: string;
+  idempotencyKey: string;
+  requestHash: string;
 }
 
 export interface PaymentResponse {
@@ -53,30 +70,32 @@ export class PaymentsService {
     const { merchant, idempotencyKey: key, requestHash, input } = cmd;
 
     // Phase 1
-    const created = await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-      const claimed = await this.idempotency.claim(tx, {
-        merchantId: merchant.id,
-        key,
-        requestHash,
-      });
-      if (!claimed) return null;
-
-      const payment = await tx.payment.create({
-        data: {
+    const created = await this.prisma.$transaction(
+      async (tx: Prisma.TransactionClient) => {
+        const claimed = await this.idempotency.claim(tx, {
           merchantId: merchant.id,
-          amount: BigInt(input.amount),
-          currency: input.currency,
-          status: PaymentStatus.CREATED,
-          metadata: input.metadata ?? undefined,
-        },
-      });
-      await this.idempotency.attachPayment(tx, {
-        merchantId: merchant.id,
-        key,
-        paymentId: payment.id,
-      });
-      return payment;
-    });
+          key,
+          requestHash,
+        });
+        if (!claimed) return null;
+
+        const payment = await tx.payment.create({
+          data: {
+            merchantId: merchant.id,
+            amount: BigInt(input.amount),
+            currency: input.currency,
+            status: PaymentStatus.CREATED,
+            metadata: input.metadata ?? undefined,
+          },
+        });
+        await this.idempotency.attachPayment(tx, {
+          merchantId: merchant.id,
+          key,
+          paymentId: payment.id,
+        });
+        return payment;
+      },
+    );
 
     if (!created) {
       const stored = await this.idempotency.resolveExisting({
@@ -96,33 +115,39 @@ export class PaymentsService {
       });
 
       const next =
-        bankResult.outcome === 'APPROVED' ? PaymentStatus.AUTHORIZED : PaymentStatus.FAILED;
+        bankResult.outcome === "APPROVED"
+          ? PaymentStatus.AUTHORIZED
+          : PaymentStatus.FAILED;
       assertTransition(PaymentStatus.CREATED, next);
       const httpStatus = HTTP_STATUS_BY_OUTCOME[bankResult.outcome];
 
       // Phase 3
-      return await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-        const moved = await tx.payment.updateMany({
-          where: { id: created.id, status: PaymentStatus.CREATED },
-          data: {
-            status: next,
-            bankReference: bankResult.reference ?? null,
-            failureReason: bankResult.reason ?? null,
-          },
-        });
-        if (moved.count !== 1) {
-          throw new ConflictException('Payment state changed concurrently');
-        }
+      return await this.prisma.$transaction(
+        async (tx: Prisma.TransactionClient) => {
+          const moved = await tx.payment.updateMany({
+            where: { id: created.id, status: PaymentStatus.CREATED },
+            data: {
+              status: next,
+              bankReference: bankResult.reference ?? null,
+              failureReason: bankResult.reason ?? null,
+            },
+          });
+          if (moved.count !== 1) {
+            throw new ConflictException("Payment state changed concurrently");
+          }
 
-        const payment = await tx.payment.findUniqueOrThrow({ where: { id: created.id } });
-        const body = toPublicPayment(payment);
-        await this.idempotency.complete(tx, {
-          merchantId: merchant.id,
-          key,
-          response: { status: httpStatus, body },
-        });
-        return { status: httpStatus, body, replayed: false };
-      });
+          const payment = await tx.payment.findUniqueOrThrow({
+            where: { id: created.id },
+          });
+          const body = toPublicPayment(payment);
+          await this.idempotency.complete(tx, {
+            merchantId: merchant.id,
+            key,
+            response: { status: httpStatus, body },
+          });
+          return { status: httpStatus, body, replayed: false };
+        },
+      );
     } catch (err) {
       this.logger.error(
         `Payment ${created.id} left in CREATED with idempotency key "${key}" locked: ${
@@ -133,10 +158,78 @@ export class PaymentsService {
     }
   }
 
+  /** Full capture. A rejected capture rolls back the key claim too. */
+  async capture(cmd: CapturePaymentCommand): Promise<PaymentResponse> {
+    const { merchantId, paymentId, idempotencyKey: key, requestHash } = cmd;
+
+    const result = await this.prisma.$transaction(
+      async (tx: Prisma.TransactionClient) => {
+        const claimed = await this.idempotency.claim(tx, {
+          merchantId,
+          key,
+          requestHash,
+        });
+        if (!claimed) return null;
+
+        const body = await this.captureInTx(tx, merchantId, paymentId);
+        await this.idempotency.attachPayment(tx, {
+          merchantId,
+          key,
+          paymentId,
+        });
+        await this.idempotency.complete(tx, {
+          merchantId,
+          key,
+          response: { status: 200, body },
+        });
+        return { status: 200, body, replayed: false };
+      },
+    );
+    if (result) return result;
+
+    const stored = await this.idempotency.resolveExisting({
+      merchantId,
+      key,
+      requestHash,
+    });
+    return { ...stored, replayed: true };
+  }
+
+  private async captureInTx(
+    tx: Prisma.TransactionClient,
+    merchantId: string,
+    id: string,
+  ): Promise<PublicPayment> {
+    // Row lock: concurrent captures of one payment take turns.
+    await tx.$queryRaw`SELECT "id" FROM "Payment" WHERE "id" = ${id} AND "merchantId" = ${merchantId} FOR UPDATE`;
+
+    // Read after the lock, so a capture that just committed is visible.
+    const payment = await tx.payment.findFirst({ where: { id, merchantId } });
+    if (!payment) throw new NotFoundException("Payment not found");
+    if (!canTransition(payment.status, PaymentStatus.CAPTURED)) {
+      throw new ConflictException(
+        `Cannot capture a payment in status ${payment.status}`,
+      );
+    }
+
+    const captured = await tx.payment.update({
+      where: { id },
+      data: { status: PaymentStatus.CAPTURED, capturedAmount: payment.amount },
+    });
+    await postCapture(tx, {
+      merchantId,
+      paymentId: id,
+      amount: payment.amount,
+    });
+    return toPublicPayment(captured);
+  }
+
   async get(merchantId: string, id: string): Promise<PublicPayment> {
-    const payment = await this.prisma.payment.findFirst({ where: { id, merchantId } });
+    const payment = await this.prisma.payment.findFirst({
+      where: { id, merchantId },
+    });
     if (!payment) {
-      throw new NotFoundException('Payment not found');
+      throw new NotFoundException("Payment not found");
     }
     return toPublicPayment(payment);
   }
