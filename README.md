@@ -179,8 +179,8 @@ Signature header: `Paylane-Signature: t=<unix>,v1=<hmac_sha256(secret, t + "." +
 - [x] Unit tests, in-memory HTTP tests, and a real-database e2e suite (including 25 simultaneous duplicate requests)
 - [x] CI: build and unit tests on every push
 - [x] Dockerfile, container verified locally
-- [ ] Deploy to a public URL (finish week 1)
-- [ ] Capture, void, refunds
+- [x] Deploy to a public URL (finish week 1)
+- [x] Capture, void, refunds
 - [ ] Ledger
 - [ ] Webhooks
 - [ ] Reconciliation and recovery job
