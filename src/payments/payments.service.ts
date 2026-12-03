@@ -31,6 +31,8 @@ export interface CapturePaymentCommand {
   requestHash: string;
 }
 
+export type VoidPaymentCommand = CapturePaymentCommand;
+
 export interface PaymentResponse {
   status: number;
   body: unknown;
@@ -222,6 +224,66 @@ export class PaymentsService {
       amount: payment.amount,
     });
     return toPublicPayment(captured);
+  }
+
+  /** Releases an authorization. No money moved, so no ledger entries. */
+  async void(cmd: VoidPaymentCommand): Promise<PaymentResponse> {
+    const { merchantId, paymentId, idempotencyKey: key, requestHash } = cmd;
+
+    const result = await this.prisma.$transaction(
+      async (tx: Prisma.TransactionClient) => {
+        const claimed = await this.idempotency.claim(tx, {
+          merchantId,
+          key,
+          requestHash,
+        });
+        if (!claimed) return null;
+
+        const body = await this.voidInTx(tx, merchantId, paymentId);
+        await this.idempotency.attachPayment(tx, {
+          merchantId,
+          key,
+          paymentId,
+        });
+        await this.idempotency.complete(tx, {
+          merchantId,
+          key,
+          response: { status: 200, body },
+        });
+        return { status: 200, body, replayed: false };
+      },
+    );
+    if (result) return result;
+
+    const stored = await this.idempotency.resolveExisting({
+      merchantId,
+      key,
+      requestHash,
+    });
+    return { ...stored, replayed: true };
+  }
+
+  private async voidInTx(
+    tx: Prisma.TransactionClient,
+    merchantId: string,
+    id: string,
+  ): Promise<PublicPayment> {
+    // Same row lock as capture, so capture and void cannot both win.
+    await tx.$queryRaw`SELECT "id" FROM "Payment" WHERE "id" = ${id} AND "merchantId" = ${merchantId} FOR UPDATE`;
+
+    const payment = await tx.payment.findFirst({ where: { id, merchantId } });
+    if (!payment) throw new NotFoundException("Payment not found");
+    if (!canTransition(payment.status, PaymentStatus.VOIDED)) {
+      throw new ConflictException(
+        `Cannot void a payment in status ${payment.status}`,
+      );
+    }
+
+    const voided = await tx.payment.update({
+      where: { id },
+      data: { status: PaymentStatus.VOIDED },
+    });
+    return toPublicPayment(voided);
   }
 
   async get(merchantId: string, id: string): Promise<PublicPayment> {

@@ -21,6 +21,12 @@ describe("payment state machine", () => {
     expect(canTransition(S.CAPTURED, S.VOIDED)).toBe(false);
   });
 
+  it("allows void only from AUTHORIZED (exhaustive)", () => {
+    for (const from of Object.values(S)) {
+      expect(canTransition(from, S.VOIDED)).toBe(from === S.AUTHORIZED);
+    }
+  });
+
   it("rejects skipping states", () => {
     expect(canTransition(S.CREATED, S.CAPTURED)).toBe(false);
     expect(canTransition(S.CREATED, S.REFUNDED)).toBe(false);

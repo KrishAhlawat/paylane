@@ -291,6 +291,69 @@ describe("POST /payments (e2e)", () => {
     });
   });
 
+  describe("POST /payments/:id/void", () => {
+    const authorized = async () =>
+      (await post(alice, randomUUID(), body())).body.id as string;
+
+    const action = (
+      name: "void" | "capture",
+      m: TestMerchant,
+      id: string,
+      key: string = randomUUID(),
+    ) =>
+      request(app.getHttpServer())
+        .post(`/payments/${id}/${name}`)
+        .set("Authorization", `Bearer ${m.apiKey}`)
+        .set("Idempotency-Key", key);
+
+    const entryCount = (paymentId: string) =>
+      prisma.ledgerEntry.count({ where: { paymentId } });
+
+    it("voids an authorized payment without ledger entries", async () => {
+      const id = await authorized();
+      const res = await action("void", alice, id).expect(200);
+      expect(res.body.status).toBe("VOIDED");
+      expect(await entryCount(id)).toBe(0);
+    });
+
+    it("replays the same key", async () => {
+      const id = await authorized();
+      const key = randomUUID();
+      const first = await action("void", alice, id, key).expect(200);
+      const second = await action("void", alice, id, key).expect(200);
+      expect(second.body).toEqual(first.body);
+      expect(second.headers["idempotent-replayed"]).toBe("true");
+    });
+
+    it("409 after capture or a previous void", async () => {
+      const captured = await authorized();
+      await action("capture", alice, captured).expect(200);
+      await action("void", alice, captured).expect(409);
+
+      const voided = await authorized();
+      await action("void", alice, voided).expect(200);
+      await action("void", alice, voided).expect(409);
+      await action("capture", alice, voided).expect(409);
+    });
+
+    it("404 for another merchant's payment", async () => {
+      const id = await authorized();
+      await action("void", bob, id).expect(404);
+    });
+
+    it("capture racing void has exactly one winner", async () => {
+      for (let i = 0; i < 10; i++) {
+        const id = await authorized();
+        const [c, v] = await Promise.all([
+          action("capture", alice, id),
+          action("void", alice, id),
+        ]);
+        expect([c.status, v.status].sort()).toEqual([200, 409]);
+        expect(await entryCount(id)).toBe(c.status === 200 ? 2 : 0);
+      }
+    });
+  });
+
   describe("GET /payments/:id", () => {
     it("returns the merchant’s own payment", async () => {
       const created = await post(alice, randomUUID(), body()).expect(201);

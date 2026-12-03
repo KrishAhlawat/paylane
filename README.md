@@ -2,15 +2,40 @@
 
 [![CI](https://github.com/KrishAhlawat/paylane/actions/workflows/ci.yml/badge.svg)](https://github.com/KrishAhlawat/paylane/actions/workflows/ci.yml)
 
-A payment processing service that handles the full life of a payment (authorize, capture, refund) with **no double-charges on retries** and a **double-entry ledger that always balances**. Built against a mock bank, so no real money or card data is ever involved.
+A payment processing service that handles the full life of a payment (authorize, capture, void, and soon refund), built around **idempotent writes** and a **balanced double-entry ledger**. Built against a mock bank, so no real money or card data is ever involved.
 
-**Tested:** 25 simultaneous requests with the same idempotency key create exactly one payment (real-database e2e test).
+## Highlights
+
+| Guarantee | Proven by (real-database e2e test) |
+|---|---|
+| Retries never create a second payment | 25 simultaneous requests with one idempotency key create exactly one |
+| A payment is captured only once | 10 simultaneous captures with different keys, one succeeds |
+| Capture and void cannot both win | The two are raced against each other repeatedly |
+| Every capture balances | One debit and one matching credit per posting |
 
 > Learning/portfolio project. Not a licensed payment aggregator. Never send real card numbers to it (the API rejects anything that is not a `tok_...` test token).
+
+**Contents:** [Why](#why-this-exists) · [Lifecycle](#payment-lifecycle) · [Quick start](#quick-start) · [API](#api) · [Design](#design-decisions) · [Roadmap](#roadmap)
 
 ## Why this exists
 
 Real gateways (Razorpay, Stripe) hide the hard parts: idempotency, ledger correctness, webhook reliability, reconciliation. Paylane implements those parts from scratch and proves them with tests.
+
+## Payment lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> CREATED
+    CREATED --> AUTHORIZED
+    CREATED --> FAILED
+    AUTHORIZED --> CAPTURED
+    AUTHORIZED --> VOIDED
+    AUTHORIZED --> FAILED
+    CAPTURED --> PARTIALLY_REFUNDED
+    CAPTURED --> REFUNDED
+    PARTIALLY_REFUNDED --> PARTIALLY_REFUNDED
+    PARTIALLY_REFUNDED --> REFUNDED
+```
 
 ## Scope
 
@@ -87,9 +112,9 @@ All endpoints except `/health` need `Authorization: Bearer pl_test_...`. Money i
 |---|---|---|
 | POST | `/payments` | Done. Requires `Idempotency-Key`. Creates and authorizes via the mock bank. |
 | GET | `/payments/:id` | Done. Scoped to the calling merchant. |
-| POST | `/payments/:id/capture` | Week 2 |
-| POST | `/payments/:id/void` | Week 2 |
-| POST | `/payments/:id/refunds` | Week 2 |
+| POST | `/payments/:id/capture` | Done. Requires `Idempotency-Key`. Full capture, posts to the ledger. |
+| POST | `/payments/:id/void` | Done. Requires `Idempotency-Key`. Only from `AUTHORIZED`. |
+| POST | `/payments/:id/refunds` | Planned |
 | GET | `/health` | Done. No auth. |
 
 ### Create a payment
@@ -118,6 +143,18 @@ curl -X POST http://localhost:3000/payments \
 
 Send the same request twice with the same idempotency key and you get the same payment back (response header `Idempotent-Replayed: true`) instead of a second charge.
 
+### Capture or void a payment
+
+Both act on an `AUTHORIZED` payment and take no body.
+
+```bash
+curl -X POST http://localhost:3000/payments/PAYMENT_ID/capture \
+  -H "Authorization: Bearer pl_test_..." \
+  -H "Idempotency-Key: $(uuidgen)"
+```
+
+Replace `/capture` with `/void` to release the authorization instead.
+
 ### Mock bank test tokens
 
 | Token | Bank result | HTTP | Payment status |
@@ -134,7 +171,7 @@ Send the same request twice with the same idempotency key and you get the same p
 | `400` | Bad body, or missing `Idempotency-Key` |
 | `401` | Bad API key |
 | `404` | Unknown payment (or one that belongs to another merchant) |
-| `409` | Same idempotency key is still being processed |
+| `409` | Same idempotency key is still being processed, or the payment's status does not allow the action |
 | `422` | Same idempotency key reused with a different body |
 
 ### Webhooks (planned)
@@ -150,38 +187,32 @@ Signature header: `Paylane-Signature: t=<unix>,v1=<hmac_sha256(secret, t + "." +
 - **Idempotency** (`src/idempotency/`): a unique `(merchantId, key)` row is claimed with `INSERT ... ON CONFLICT DO NOTHING`, inside the same transaction that creates the payment. Exactly one concurrent request wins the claim. The rest either replay the stored response, get `409` while the original is still running, or get `422` if the body differs. A request body is fingerprinted with a canonical JSON hash, so key order does not matter.
 - **Three-phase create:** (1) one transaction claims the key and inserts the payment as `CREATED`; (2) the bank is called with no transaction held open; (3) one transaction moves `CREATED -> AUTHORIZED/FAILED` with a compare-and-swap on status and stores the response. Failed bank outcomes are stored and replayed too, so retrying with the same key never re-hits the bank. To retry a declined payment, use a new key.
 - **Known gap:** if the process dies between phases 1 and 3, the payment stays `CREATED` and its key stays locked (retries get `409`, never a duplicate). The reconciliation/recovery job in week 3 resolves these.
-- **Ledger invariant (week 2):** for every `transactionId`, the sum of debits equals the sum of credits, enforced in code and tested.
-- **Concurrency (week 2):** capture and refund will lock the payment row (`SELECT ... FOR UPDATE`) so they cannot race.
+- **Ledger invariant:** for every `transactionId`, the sum of debits equals the sum of credits, enforced in code and tested.
+- **Concurrency:** capture and void lock the payment row (`SELECT ... FOR UPDATE`) so they cannot race. Refunds will do the same.
+- **Void is local only:** it writes no ledger entries, since no money moved. Known simplification: the mock bank is not told to release the hold.
 
-## Build plan
+## Roadmap
 
 | Week | Goal | Done when |
 |---|---|---|
-| 1 | State machine, schema, `POST /payments` with idempotency, mock bank, deployed | Duplicate requests create one payment; app is live on a public URL |
+| 1 | State machine, schema, idempotent `POST /payments`, mock bank, deploy | Duplicate requests create one payment; app is live on a public URL |
 | 2 | Capture, void, refunds, double-entry ledger | Ledger balances after any sequence of operations |
 | 3 | Signed webhooks, retries, dead-letter, reconciliation and recovery job | Webhooks survive a flapping merchant endpoint |
-| 4 | Load test, failure injection, README numbers, architecture diagram | Resume numbers measured, not guessed |
+| 4 | Load test, failure injection, measured numbers, architecture diagram | Numbers are measured, not guessed |
 
-## Numbers to measure (fill in, don't invent)
+### Status
 
-- Concurrent payments handled in a retry-storm test: `___`
-- Double-charges under retries and bank timeouts: `___` (target 0)
-- Ledger reconciliation mismatches after load test: `___` (target 0)
-- p95 latency of `POST /payments`: `___ ms`
-
-## Status
-
-- [x] Repo scaffold, Docker Compose, Prisma schema, first migration
+- [x] Scaffold, Docker Compose, Prisma schema, first migration
 - [x] Payment state machine
 - [x] Mock bank with deterministic test tokens
 - [x] API-key auth and merchant creation script
 - [x] `POST /payments` and `GET /payments/:id` with idempotency
-- [x] Unit tests, in-memory HTTP tests, and a real-database e2e suite (including 25 simultaneous duplicate requests)
+- [x] Unit, in-memory HTTP and real-database e2e tests
 - [x] CI: build and unit tests on every push
-- [x] Dockerfile, container verified locally
-- [x] Deploy to a public URL (finish week 1)
-- [x] Capture, void, refunds
-- [ ] Ledger
+- [x] Dockerfile and public deployment
+- [x] Capture and void
+- [ ] Refunds
+- [ ] Ledger (capture postings done, refund postings pending)
 - [ ] Webhooks
 - [ ] Reconciliation and recovery job
 - [ ] Load test and numbers

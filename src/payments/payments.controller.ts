@@ -86,6 +86,25 @@ export class PaymentsController {
     return result.body;
   }
 
+  @Post(":id/void")
+  async void(
+    @Req() req: AuthedRequest,
+    @Param("id") id: string,
+    @Headers("idempotency-key") idempotencyKey: string | undefined,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    assertIdempotencyKey(idempotencyKey);
+    const result = await this.payments.void({
+      merchantId: req.merchant.id,
+      paymentId: id,
+      idempotencyKey,
+      requestHash: hashRequest("POST", `/payments/${id}/void`, {}),
+    });
+    res.status(result.status);
+    if (result.replayed) res.setHeader("Idempotent-Replayed", "true");
+    return result.body;
+  }
+
   @Get(":id")
   get(@Req() req: AuthedRequest, @Param("id") id: string) {
     return this.payments.get(req.merchant.id, id);
