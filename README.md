@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/KrishAhlawat/paylane/actions/workflows/ci.yml/badge.svg)](https://github.com/KrishAhlawat/paylane/actions/workflows/ci.yml)
 
-A payment processing service that handles the full life of a payment (authorize, capture, void, and soon refund), built around **idempotent writes** and a **balanced double-entry ledger**. Built against a mock bank, so no real money or card data is ever involved.
+A payment processing service that handles the full life of a payment (authorize, capture, void, and refund), built around **idempotent writes** and a **balanced double-entry ledger**. Built against a mock bank, so no real money or card data is ever involved.
 
 ## Highlights
 
@@ -114,7 +114,7 @@ All endpoints except `/health` need `Authorization: Bearer pl_test_...`. Money i
 | GET | `/payments/:id` | Done. Scoped to the calling merchant. |
 | POST | `/payments/:id/capture` | Done. Requires `Idempotency-Key`. Full capture, posts to the ledger. |
 | POST | `/payments/:id/void` | Done. Requires `Idempotency-Key`. Only from `AUTHORIZED`. |
-| POST | `/payments/:id/refunds` | Planned |
+| POST | `/payments/:id/refunds` | Done. Requires `Idempotency-Key`. Body: `{"amount": 2500}`. Partial or full. |
 | GET | `/health` | Done. No auth. |
 
 ### Create a payment
@@ -188,7 +188,7 @@ Signature header: `Paylane-Signature: t=<unix>,v1=<hmac_sha256(secret, t + "." +
 - **Three-phase create:** (1) one transaction claims the key and inserts the payment as `CREATED`; (2) the bank is called with no transaction held open; (3) one transaction moves `CREATED -> AUTHORIZED/FAILED` with a compare-and-swap on status and stores the response. Failed bank outcomes are stored and replayed too, so retrying with the same key never re-hits the bank. To retry a declined payment, use a new key.
 - **Known gap:** if the process dies between phases 1 and 3, the payment stays `CREATED` and its key stays locked (retries get `409`, never a duplicate). The reconciliation/recovery job in week 3 resolves these.
 - **Ledger invariant:** for every `transactionId`, the sum of debits equals the sum of credits, enforced in code and tested.
-- **Concurrency:** capture and void lock the payment row (`SELECT ... FOR UPDATE`) so they cannot race. Refunds will do the same.
+- **Concurrency:** capture and void lock the payment row (`SELECT ... FOR UPDATE`) so they cannot race. Refunds do the same.
 - **Void is local only:** it writes no ledger entries, since no money moved. Known simplification: the mock bank is not told to release the hold.
 
 ## Roadmap
@@ -211,8 +211,8 @@ Signature header: `Paylane-Signature: t=<unix>,v1=<hmac_sha256(secret, t + "." +
 - [x] CI: build and unit tests on every push
 - [x] Dockerfile and public deployment
 - [x] Capture and void
-- [ ] Refunds
-- [ ] Ledger (capture postings done, refund postings pending)
+- [x] Refunds
+- [x] Ledger (capture postings done, refund postings pending)
 - [ ] Webhooks
 - [ ] Reconciliation and recovery job
 - [ ] Load test and numbers
