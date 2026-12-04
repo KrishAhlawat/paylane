@@ -15,6 +15,7 @@ import { ApiKeyGuard, AuthedRequest } from "../auth/api-key.guard";
 import { hashRequest } from "../idempotency/request-hash";
 import { createPaymentSchema } from "./create-payment.schema";
 import { PaymentsService } from "./payments.service";
+import { refundPaymentSchema } from "./refund-payment.schema";
 
 /** Printable ASCII without spaces, 1-255 chars (UUIDs and similar work well). */
 const IDEMPOTENCY_KEY_PATTERN = /^[\x21-\x7E]{1,255}$/;
@@ -99,6 +100,33 @@ export class PaymentsController {
       paymentId: id,
       idempotencyKey,
       requestHash: hashRequest("POST", `/payments/${id}/void`, {}),
+    });
+    res.status(result.status);
+    if (result.replayed) res.setHeader("Idempotent-Replayed", "true");
+    return result.body;
+  }
+
+  @Post(":id/refunds")
+  async refund(
+    @Req() req: AuthedRequest,
+    @Param("id") id: string,
+    @Headers("idempotency-key") idempotencyKey: string | undefined,
+    @Body() body: unknown,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    assertIdempotencyKey(idempotencyKey);
+    const parsed = refundPaymentSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException(
+        "amount must be a positive integer in paise",
+      );
+    }
+    const result = await this.payments.refund({
+      merchantId: req.merchant.id,
+      paymentId: id,
+      idempotencyKey,
+      requestHash: hashRequest("POST", `/payments/${id}/refunds`, parsed.data),
+      amount: parsed.data.amount,
     });
     res.status(result.status);
     if (result.replayed) res.setHeader("Idempotent-Replayed", "true");
