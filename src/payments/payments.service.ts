@@ -3,6 +3,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  UnprocessableEntityException,
 } from "@nestjs/common";
 import { Merchant, Prisma } from "@prisma/client";
 import { IdempotencyService } from "../idempotency/idempotency.service";
@@ -11,10 +12,12 @@ import { PrismaService } from "../prisma/prisma.service";
 import { CreatePaymentInput } from "./create-payment.schema";
 import { PublicPayment, toPublicPayment } from "./payment.serializer";
 import { postCapture } from "../ledger/post-capture";
+import { postRefund } from "../ledger/post-refund";
 import {
   PaymentStatus,
   assertTransition,
   canTransition,
+  statusAfterRefund,
 } from "./payment-state-machine";
 
 export interface CreatePaymentCommand {
@@ -32,6 +35,8 @@ export interface CapturePaymentCommand {
 }
 
 export type VoidPaymentCommand = CapturePaymentCommand;
+
+export type RefundPaymentCommand = CapturePaymentCommand & { amount: number };
 
 export interface PaymentResponse {
   status: number;
@@ -264,6 +269,51 @@ export class PaymentsService {
       data: { status: PaymentStatus.VOIDED },
     });
     return toPublicPayment(voided);
+  }
+
+  /** Partial or full refund of a captured payment. */
+  refund(cmd: RefundPaymentCommand): Promise<PaymentResponse> {
+    return this.runIdempotent(cmd, (tx) =>
+      this.refundInTx(tx, cmd.merchantId, cmd.paymentId, BigInt(cmd.amount)),
+    );
+  }
+
+  private async refundInTx(
+    tx: Prisma.TransactionClient,
+    merchantId: string,
+    id: string,
+    amount: bigint,
+  ): Promise<PublicPayment> {
+    // Row lock: concurrent refunds take turns, so they cannot over-refund.
+    await tx.$queryRaw`SELECT "id" FROM "Payment" WHERE "id" = ${id} AND "merchantId" = ${merchantId} FOR UPDATE`;
+
+    const payment = await tx.payment.findFirst({ where: { id, merchantId } });
+    if (!payment) throw new NotFoundException("Payment not found");
+    if (!canTransition(payment.status, PaymentStatus.REFUNDED)) {
+      throw new ConflictException(
+        `Cannot refund a payment in status ${payment.status}`,
+      );
+    }
+    if (amount > payment.capturedAmount - payment.refundedAmount) {
+      throw new UnprocessableEntityException(
+        "Refund exceeds the remaining captured amount",
+      );
+    }
+
+    const refunded = await tx.payment.update({
+      where: { id },
+      data: {
+        status: statusAfterRefund(
+          payment.status,
+          payment.capturedAmount,
+          payment.refundedAmount,
+          amount,
+        ),
+        refundedAmount: payment.refundedAmount + amount,
+      },
+    });
+    await postRefund(tx, { merchantId, paymentId: id, amount });
+    return toPublicPayment(refunded);
   }
 
   async get(merchantId: string, id: string): Promise<PublicPayment> {
