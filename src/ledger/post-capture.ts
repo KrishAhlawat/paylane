@@ -3,7 +3,7 @@ import { AccountType, Prisma } from '@prisma/client';
 import { assertBalanced, LedgerLine } from './assert-balanced';
 
 /** ON CONFLICT DO NOTHING, so concurrent first-time captures cannot collide on `code`. */
-async function ensureAccount(
+export async function ensureAccount(
   tx: Prisma.TransactionClient,
   code: string,
   type: AccountType,
