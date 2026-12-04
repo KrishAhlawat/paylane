@@ -160,41 +160,11 @@ export class PaymentsService {
     }
   }
 
-  /** Full capture. A rejected capture rolls back the key claim too. */
-  async capture(cmd: CapturePaymentCommand): Promise<PaymentResponse> {
-    const { merchantId, paymentId, idempotencyKey: key, requestHash } = cmd;
-
-    const result = await this.prisma.$transaction(
-      async (tx: Prisma.TransactionClient) => {
-        const claimed = await this.idempotency.claim(tx, {
-          merchantId,
-          key,
-          requestHash,
-        });
-        if (!claimed) return null;
-
-        const body = await this.captureInTx(tx, merchantId, paymentId);
-        await this.idempotency.attachPayment(tx, {
-          merchantId,
-          key,
-          paymentId,
-        });
-        await this.idempotency.complete(tx, {
-          merchantId,
-          key,
-          response: { status: 200, body },
-        });
-        return { status: 200, body, replayed: false };
-      },
+  /** Full capture. */
+  capture(cmd: CapturePaymentCommand): Promise<PaymentResponse> {
+    return this.runIdempotent(cmd, (tx) =>
+      this.captureInTx(tx, cmd.merchantId, cmd.paymentId),
     );
-    if (result) return result;
-
-    const stored = await this.idempotency.resolveExisting({
-      merchantId,
-      key,
-      requestHash,
-    });
-    return { ...stored, replayed: true };
   }
 
   private async captureInTx(
@@ -226,8 +196,11 @@ export class PaymentsService {
     return toPublicPayment(captured);
   }
 
-  /** Releases an authorization. No money moved, so no ledger entries. */
-  async void(cmd: VoidPaymentCommand): Promise<PaymentResponse> {
+  /** Runs an action once per idempotency key. A rejected action rolls back the claim too. */
+  private async runIdempotent(
+    cmd: CapturePaymentCommand,
+    action: (tx: Prisma.TransactionClient) => Promise<PublicPayment>,
+  ): Promise<PaymentResponse> {
     const { merchantId, paymentId, idempotencyKey: key, requestHash } = cmd;
 
     const result = await this.prisma.$transaction(
@@ -239,7 +212,7 @@ export class PaymentsService {
         });
         if (!claimed) return null;
 
-        const body = await this.voidInTx(tx, merchantId, paymentId);
+        const body = await action(tx);
         await this.idempotency.attachPayment(tx, {
           merchantId,
           key,
@@ -261,6 +234,13 @@ export class PaymentsService {
       requestHash,
     });
     return { ...stored, replayed: true };
+  }
+
+  /** Releases an authorization. No money moved, so no ledger entries. */
+  void(cmd: VoidPaymentCommand): Promise<PaymentResponse> {
+    return this.runIdempotent(cmd, (tx) =>
+      this.voidInTx(tx, cmd.merchantId, cmd.paymentId),
+    );
   }
 
   private async voidInTx(
