@@ -354,6 +354,81 @@ describe("POST /payments (e2e)", () => {
     });
   });
 
+  describe("POST /payments/:id/refunds", () => {
+    const send = (path: string, key: string = randomUUID()) =>
+      request(app.getHttpServer())
+        .post(path)
+        .set("Authorization", `Bearer ${alice.apiKey}`)
+        .set("Idempotency-Key", key);
+
+    const captured = async () => {
+      const id = (await post(alice, randomUUID(), body())).body.id as string;
+      await send(`/payments/${id}/capture`).expect(200);
+      return id;
+    };
+
+    const refund = (id: string, amount: number, key?: string) =>
+      send(`/payments/${id}/refunds`, key).send({ amount });
+
+    const net = async (paymentId: string) => {
+      const rows = await prisma.ledgerEntry.findMany({
+        where: { paymentId },
+        include: { account: true },
+      });
+      const total = (code: string) =>
+        rows
+          .filter((r) => r.account.code === code)
+          .reduce(
+            (sum, r) => sum + (r.direction === "DEBIT" ? r.amount : -r.amount),
+            0n,
+          );
+      return { rows: rows.length, bank: total("bank_clearing") };
+    };
+
+    it("handles partial then full refund", async () => {
+      const id = await captured();
+      const first = await refund(id, 2_500).expect(200);
+      expect(first.body.status).toBe("PARTIALLY_REFUNDED");
+      const second = await refund(id, 7_500).expect(200);
+      expect(second.body).toMatchObject({
+        status: "REFUNDED",
+        refunded_amount: 10_000,
+      });
+      expect(await net(id)).toEqual({ rows: 6, bank: 0n });
+      await refund(id, 1).expect(409);
+    });
+
+    it("replays the same key, and rejects it with a different amount", async () => {
+      const id = await captured();
+      const key = randomUUID();
+      await refund(id, 1_000, key).expect(200);
+      const again = await refund(id, 1_000, key).expect(200);
+      expect(again.headers["idempotent-replayed"]).toBe("true");
+      await refund(id, 2_000, key).expect(422);
+      expect(await net(id)).toEqual({ rows: 4, bank: 9_000n });
+    });
+
+    it("rejects bad amounts and uncaptured payments", async () => {
+      const id = await captured();
+      await refund(id, 0).expect(400);
+      await refund(id, 10_001).expect(422);
+      const open = (await post(alice, randomUUID(), body())).body.id as string;
+      await refund(open, 100).expect(409);
+    });
+
+    it("never over-refunds under concurrency", async () => {
+      const id = await captured();
+      const responses = await Promise.all(
+        Array.from({ length: 10 }, () => refund(id, 3_000)),
+      );
+      expect(responses.filter((r) => r.status === 200)).toHaveLength(3);
+      expect(responses.filter((r) => r.status === 422)).toHaveLength(7);
+      const payment = await prisma.payment.findUniqueOrThrow({ where: { id } });
+      expect(payment.refundedAmount).toBe(9_000n);
+      expect(await net(id)).toEqual({ rows: 8, bank: 1_000n });
+    });
+  });
+
   describe("GET /payments/:id", () => {
     it("returns the merchant’s own payment", async () => {
       const created = await post(alice, randomUUID(), body()).expect(201);
