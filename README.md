@@ -176,7 +176,7 @@ Replace `/capture` with `/void` to release the authorization instead.
 
 ### Webhooks (planned)
 
-Events: `payment.authorized`, `payment.captured`, `payment.refunded`, `payment.failed`.
+Events: `payment.authorized`, `payment.failed`, `payment.captured`, `payment.voided`, `payment.refunded`. Events are written to an outbox table in the same transaction as the status change. Delivery is not built yet.
 
 Signature header: `Paylane-Signature: t=<unix>,v1=<hmac_sha256(secret, t + "." + body)>`.
 
@@ -213,6 +213,7 @@ Signature header: `Paylane-Signature: t=<unix>,v1=<hmac_sha256(secret, t + "." +
 - [x] Capture and void
 - [x] Refunds
 - [x] Ledger (capture postings done, refund postings pending)
+- [x] Webhook outbox
 - [ ] Webhooks
 - [ ] Reconciliation and recovery job
 - [ ] Load test and numbers
