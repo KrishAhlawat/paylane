@@ -13,6 +13,7 @@ import { CreatePaymentInput } from "./create-payment.schema";
 import { PublicPayment, toPublicPayment } from "./payment.serializer";
 import { postCapture } from "../ledger/post-capture";
 import { postRefund } from "../ledger/post-refund";
+import { enqueueWebhook } from "../webhooks/enqueue-webhook";
 import {
   PaymentStatus,
   assertTransition,
@@ -147,6 +148,14 @@ export class PaymentsService {
             where: { id: created.id },
           });
           const body = toPublicPayment(payment);
+          await enqueueWebhook(tx, {
+            merchantId: merchant.id,
+            type:
+              next === PaymentStatus.AUTHORIZED
+                ? "payment.authorized"
+                : "payment.failed",
+            payment: body,
+          });
           await this.idempotency.complete(tx, {
             merchantId: merchant.id,
             key,
@@ -198,7 +207,13 @@ export class PaymentsService {
       paymentId: id,
       amount: payment.amount,
     });
-    return toPublicPayment(captured);
+    const body = toPublicPayment(captured);
+    await enqueueWebhook(tx, {
+      merchantId,
+      type: "payment.captured",
+      payment: body,
+    });
+    return body;
   }
 
   /** Runs an action once per idempotency key. A rejected action rolls back the claim too. */
@@ -268,7 +283,13 @@ export class PaymentsService {
       where: { id },
       data: { status: PaymentStatus.VOIDED },
     });
-    return toPublicPayment(voided);
+    const body = toPublicPayment(voided);
+    await enqueueWebhook(tx, {
+      merchantId,
+      type: "payment.voided",
+      payment: body,
+    });
+    return body;
   }
 
   /** Partial or full refund of a captured payment. */
@@ -313,7 +334,13 @@ export class PaymentsService {
       },
     });
     await postRefund(tx, { merchantId, paymentId: id, amount });
-    return toPublicPayment(refunded);
+    const body = toPublicPayment(refunded);
+    await enqueueWebhook(tx, {
+      merchantId,
+      type: "payment.refunded",
+      payment: body,
+    });
+    return body;
   }
 
   async get(merchantId: string, id: string): Promise<PublicPayment> {
