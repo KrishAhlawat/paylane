@@ -89,7 +89,8 @@ Copy `.env.example` to `.env`. Main variables:
 | Variable | Purpose |
 |---|---|
 | `DATABASE_URL` | PostgreSQL connection string |
-| `REDIS_URL` | Redis connection string (used for webhook retries from week 3) |
+| `WEBHOOK_POLL_MS` | How often the webhook worker polls for due deliveries, default `2000` |
+| `WEBHOOK_WORKER` | Set to `off` to disable the worker (used by tests) |
 | `PORT` | HTTP port, defaults to `3000` |
 | `MOCK_BANK_*_RATE` | Approve / decline / timeout ratios for tokens that are not one of the fixed test tokens |
 
@@ -174,11 +175,23 @@ Replace `/capture` with `/void` to release the authorization instead.
 | `409` | Same idempotency key is still being processed, or the payment's status does not allow the action |
 | `422` | Same idempotency key reused with a different body |
 
-### Webhooks (planned)
+### Webhooks
 
-Events: `payment.authorized`, `payment.failed`, `payment.captured`, `payment.voided`, `payment.refunded`. Events are written to an outbox table in the same transaction as the status change. Delivery is not built yet.
+Set a merchant's URL when creating it: `npm run merchant:create -- "My Shop" https://example.com/hooks`.
 
-Signature header: `Paylane-Signature: t=<unix>,v1=<hmac_sha256(secret, t + "." + body)>`.
+Events: `payment.authorized`, `payment.failed`, `payment.captured`, `payment.voided`, `payment.refunded`.
+
+Each event is written to an outbox table in the same transaction as the status change, then delivered by a background worker.
+
+```json
+{ "id": "…", "type": "payment.captured", "created_at": "…", "data": { "...payment..." } }
+```
+
+- **At-least-once delivery.** Use `id` to ignore duplicates.
+- **Retries** with exponential backoff (30s, 1m, 2m, 4m, 8m) and 5s timeout. After 6 failed attempts the event is marked `DEAD`.
+- Any 2xx response counts as delivered.
+
+**Verify the signature** on every request. The header is `Paylane-Signature: t=<unix>,v1=<hex>`, where `v1 = HMAC_SHA256(webhook_secret, t + "." + raw_body)`. Reject old timestamps (5 minutes is reasonable). A reference implementation is `verifyWebhook` in `src/webhooks/sign.ts`.
 
 ## Design decisions
 
@@ -190,6 +203,7 @@ Signature header: `Paylane-Signature: t=<unix>,v1=<hmac_sha256(secret, t + "." +
 - **Ledger invariant:** for every `transactionId`, the sum of debits equals the sum of credits, enforced in code and tested.
 - **Concurrency:** capture and void lock the payment row (`SELECT ... FOR UPDATE`) so they cannot race. Refunds do the same.
 - **Void is local only:** it writes no ledger entries, since no money moved. Known simplification: the mock bank is not told to release the hold.
+- **Webhook worker:** due rows are claimed with `FOR UPDATE SKIP LOCKED` and leased by moving `nextAttemptAt` forward 60s, then sent outside the transaction. Several workers can run at once without sending a row twice, and a crashed worker's rows become due again.
 
 ## Roadmap
 
@@ -214,7 +228,7 @@ Signature header: `Paylane-Signature: t=<unix>,v1=<hmac_sha256(secret, t + "." +
 - [x] Refunds
 - [x] Ledger (capture postings done, refund postings pending)
 - [x] Webhook outbox
-- [ ] Webhooks
+- [x] Signed webhook delivery with retries and dead-letter
 - [ ] Reconciliation and recovery job
 - [ ] Load test and numbers
 
