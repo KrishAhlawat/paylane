@@ -71,6 +71,17 @@ model IdempotencyKey {
   @@unique([merchantId, key])
 }
 
+// The mock bank's own books. No relation to Payment on purpose: a real bank is a
+// separate system that we can only ask, by our payment id.
+model BankTransaction {
+  paymentId String   @id
+  outcome   String // APPROVED, DECLINED, TIMEOUT or NEVER_RECEIVED
+  amount    BigInt
+  reference String?
+  reason    String?
+  createdAt DateTime @default(now())
+}
+
 enum AccountType {
   ASSET
   LIABILITY

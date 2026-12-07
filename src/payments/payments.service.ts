@@ -51,6 +51,7 @@ const HTTP_STATUS_BY_OUTCOME: Record<BankOutcome, number> = {
   APPROVED: 201,
   DECLINED: 402,
   TIMEOUT: 504,
+  NEVER_RECEIVED: 504,
 };
 
 @Injectable()
@@ -117,6 +118,7 @@ export class PaymentsService {
     try {
       // Phase 2
       const bankResult = await this.bank.authorize({
+        paymentId: created.id,
         amount: created.amount,
         currency: created.currency,
         token: input.payment_method_token,
