@@ -91,6 +91,9 @@ Copy `.env.example` to `.env`. Main variables:
 | `DATABASE_URL` | PostgreSQL connection string |
 | `WEBHOOK_POLL_MS` | How often the webhook worker polls for due deliveries, default `2000` |
 | `WEBHOOK_WORKER` | Set to `off` to disable the worker (used by tests) |
+| `RECOVERY_POLL_MS` | How often the recovery job looks for stuck payments, default `30000` |
+| `RECOVERY_STUCK_AFTER_MS` | Age at which a `CREATED` payment counts as stuck, default `120000` |
+| `RECOVERY_WORKER` | Set to `off` to disable the recovery job |
 | `PORT` | HTTP port, defaults to `3000` |
 | `MOCK_BANK_*_RATE` | Approve / decline / timeout ratios for tokens that are not one of the fixed test tokens |
 
@@ -193,13 +196,21 @@ Each event is written to an outbox table in the same transaction as the status c
 
 **Verify the signature** on every request. The header is `Paylane-Signature: t=<unix>,v1=<hex>`, where `v1 = HMAC_SHA256(webhook_secret, t + "." + raw_body)`. Reject old timestamps (5 minutes is reasonable). A reference implementation is `verifyWebhook` in `src/webhooks/sign.ts`.
 
+## Reconciliation
+
+```bash
+npm run reconcile
+```
+
+Checks every payment against the mock bank's record and the ledger, prints each mismatch and exits with code 1 if there are any. It never changes data.
+
 ## Design decisions
 
 - **Money is `BigInt` minor units** in the database; the API exposes integers. Floats lose paise.
 - **State machine is pure** (`src/payments/payment-state-machine.ts`). Every legal and illegal transition is unit-tested before any database code touches it.
 - **Idempotency** (`src/idempotency/`): a unique `(merchantId, key)` row is claimed with `INSERT ... ON CONFLICT DO NOTHING`, inside the same transaction that creates the payment. Exactly one concurrent request wins the claim. The rest either replay the stored response, get `409` while the original is still running, or get `422` if the body differs. A request body is fingerprinted with a canonical JSON hash, so key order does not matter.
 - **Three-phase create:** (1) one transaction claims the key and inserts the payment as `CREATED`; (2) the bank is called with no transaction held open; (3) one transaction moves `CREATED -> AUTHORIZED/FAILED` with a compare-and-swap on status and stores the response. Failed bank outcomes are stored and replayed too, so retrying with the same key never re-hits the bank. To retry a declined payment, use a new key.
-- **Known gap:** if the process dies between phases 1 and 3, the payment stays `CREATED` and its key stays locked (retries get `409`, never a duplicate). The reconciliation/recovery job in week 3 resolves these.
+- **Recovery:** if the process dies between phases 1 and 3, the payment stays `CREATED` and retries get `409`. After two minutes a background job asks the bank what it decided, finishes phase 3 and unlocks the key. If the bank never saw the payment, it records that, so a late authorize cannot approve it, and the payment becomes `FAILED` (`bank_never_received`, replayed as `504`).
 - **Ledger invariant:** for every `transactionId`, the sum of debits equals the sum of credits, enforced in code and tested.
 - **Concurrency:** capture and void lock the payment row (`SELECT ... FOR UPDATE`) so they cannot race. Refunds do the same.
 - **Void is local only:** it writes no ledger entries, since no money moved. Known simplification: the mock bank is not told to release the hold.
@@ -226,10 +237,10 @@ Each event is written to an outbox table in the same transaction as the status c
 - [x] Dockerfile and public deployment
 - [x] Capture and void
 - [x] Refunds
-- [x] Ledger (capture postings done, refund postings pending)
+- [x] Ledger (capture and refund postings)
 - [x] Webhook outbox
 - [x] Signed webhook delivery with retries and dead-letter
-- [ ] Reconciliation and recovery job
+- [x] Reconciliation and recovery job
 - [ ] Load test and numbers
 
 ## License
