@@ -61,9 +61,14 @@ describe("webhook delivery (e2e)", () => {
     await new Promise((r) => receiver.close(r));
   });
 
-  beforeEach(() => {
+  beforeEach(async () => {
     plan = [];
     seen.length = 0;
+    // The dev database is shared: postpone other due rows so each test only sees its own.
+    await prisma.webhookDelivery.updateMany({
+      where: { status: { in: ["PENDING", "RETRYING"] } },
+      data: { nextAttemptAt: new Date(Date.now() + 3_600_000) },
+    });
   });
 
   const setup = async () => {
