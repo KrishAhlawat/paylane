@@ -1,8 +1,14 @@
-import { randomUUID } from 'crypto';
+import { randomUUID } from "crypto";
 
-export type BankOutcome = 'APPROVED' | 'DECLINED' | 'TIMEOUT';
+export type BankOutcome =
+  | "APPROVED"
+  | "DECLINED"
+  | "TIMEOUT"
+  | "NEVER_RECEIVED";
 
 export interface BankAuthRequest {
+  /** Our id for this payment. The bank decides once per id. */
+  paymentId: string;
   amount: bigint;
   currency: string;
   token: string;
@@ -15,6 +21,35 @@ export interface BankAuthResult {
   reason?: string;
 }
 
+export interface BankRecord extends BankAuthResult {
+  paymentId: string;
+  amount: bigint;
+}
+
+export interface BankStore {
+  /** Saves the record unless one exists for this paymentId. Returns whichever is stored. */
+  saveOnce(record: BankRecord): Promise<BankRecord>;
+}
+
+export class InMemoryBankStore implements BankStore {
+  private readonly records = new Map<string, BankRecord>();
+
+  async saveOnce(record: BankRecord): Promise<BankRecord> {
+    const existing = this.records.get(record.paymentId);
+    if (existing) return existing;
+    this.records.set(record.paymentId, record);
+    return record;
+  }
+}
+
+function toResult({ outcome, reference, reason }: BankRecord): BankAuthResult {
+  return {
+    outcome,
+    ...(reference ? { reference } : {}),
+    ...(reason ? { reason } : {}),
+  };
+}
+
 export interface MockBankOptions {
   approveRate: number;
   declineRate: number;
@@ -25,8 +60,12 @@ export interface MockBankOptions {
   rng: () => number;
 }
 
-function readNumber(value: string | undefined, fallback: number, name: string): number {
-  if (value === undefined || value === '') return fallback;
+function readNumber(
+  value: string | undefined,
+  fallback: number,
+  name: string,
+): number {
+  if (value === undefined || value === "") return fallback;
   const n = Number(value);
   if (Number.isNaN(n)) {
     throw new Error(`${name} must be a number, got "${value}"`);
@@ -34,12 +73,26 @@ function readNumber(value: string | undefined, fallback: number, name: string): 
   return n;
 }
 
-export function mockBankOptionsFromEnv(env: NodeJS.ProcessEnv = process.env): MockBankOptions {
+export function mockBankOptionsFromEnv(
+  env: NodeJS.ProcessEnv = process.env,
+): MockBankOptions {
   return {
-    approveRate: readNumber(env.MOCK_BANK_APPROVE_RATE, 0.8, 'MOCK_BANK_APPROVE_RATE'),
-    declineRate: readNumber(env.MOCK_BANK_DECLINE_RATE, 0.1, 'MOCK_BANK_DECLINE_RATE'),
-    timeoutRate: readNumber(env.MOCK_BANK_TIMEOUT_RATE, 0.1, 'MOCK_BANK_TIMEOUT_RATE'),
-    latencyMs: readNumber(env.MOCK_BANK_LATENCY_MS, 20, 'MOCK_BANK_LATENCY_MS'),
+    approveRate: readNumber(
+      env.MOCK_BANK_APPROVE_RATE,
+      0.8,
+      "MOCK_BANK_APPROVE_RATE",
+    ),
+    declineRate: readNumber(
+      env.MOCK_BANK_DECLINE_RATE,
+      0.1,
+      "MOCK_BANK_DECLINE_RATE",
+    ),
+    timeoutRate: readNumber(
+      env.MOCK_BANK_TIMEOUT_RATE,
+      0.1,
+      "MOCK_BANK_TIMEOUT_RATE",
+    ),
+    latencyMs: readNumber(env.MOCK_BANK_LATENCY_MS, 20, "MOCK_BANK_LATENCY_MS"),
     rng: Math.random,
   };
 }
@@ -57,13 +110,22 @@ export function mockBankOptionsFromEnv(env: NodeJS.ProcessEnv = process.env): Mo
 export class MockBankService {
   private readonly options: MockBankOptions;
 
-  constructor(options: Partial<MockBankOptions> = {}) {
+  constructor(
+    options: Partial<MockBankOptions> = {},
+    private readonly store: BankStore = new InMemoryBankStore(),
+  ) {
     this.options = { ...mockBankOptionsFromEnv(), ...options };
 
     const { approveRate, declineRate, timeoutRate, latencyMs } = this.options;
-    for (const [name, rate] of Object.entries({ approveRate, declineRate, timeoutRate })) {
+    for (const [name, rate] of Object.entries({
+      approveRate,
+      declineRate,
+      timeoutRate,
+    })) {
       if (!(rate >= 0 && rate <= 1)) {
-        throw new Error(`Mock bank ${name} must be between 0 and 1, got ${rate}`);
+        throw new Error(
+          `Mock bank ${name} must be between 0 and 1, got ${rate}`,
+        );
       }
     }
     const sum = approveRate + declineRate + timeoutRate;
@@ -77,33 +139,62 @@ export class MockBankService {
 
   async authorize(req: BankAuthRequest): Promise<BankAuthResult> {
     if (this.options.latencyMs > 0) {
-      await new Promise((resolve) => setTimeout(resolve, this.options.latencyMs));
+      await new Promise((resolve) =>
+        setTimeout(resolve, this.options.latencyMs),
+      );
     }
 
-    switch (req.token) {
-      case 'tok_approve':
+    const record = await this.store.saveOnce({
+      ...this.decide(req.token),
+      paymentId: req.paymentId,
+      amount: req.amount,
+    });
+    return toResult(record);
+  }
+
+  /**
+   * What did the bank decide for this payment? If it never saw it, that fact is
+   * recorded too, so an authorize that arrives late cannot approve it afterwards.
+   */
+  async lookupOrCancel(
+    paymentId: string,
+    amount: bigint,
+  ): Promise<BankAuthResult> {
+    const record = await this.store.saveOnce({
+      paymentId,
+      amount,
+      outcome: "NEVER_RECEIVED",
+      reason: "bank_never_received",
+    });
+    return toResult(record);
+  }
+
+  private decide(token: string): BankAuthResult {
+    switch (token) {
+      case "tok_approve":
         return this.approved();
-      case 'tok_decline':
+      case "tok_decline":
         return this.declined();
-      case 'tok_timeout':
+      case "tok_timeout":
         return this.timedOut();
     }
 
     const roll = this.options.rng();
     if (roll < this.options.approveRate) return this.approved();
-    if (roll < this.options.approveRate + this.options.declineRate) return this.declined();
+    if (roll < this.options.approveRate + this.options.declineRate)
+      return this.declined();
     return this.timedOut();
   }
 
   private approved(): BankAuthResult {
-    return { outcome: 'APPROVED', reference: `bank_${randomUUID()}` };
+    return { outcome: "APPROVED", reference: `bank_${randomUUID()}` };
   }
 
   private declined(): BankAuthResult {
-    return { outcome: 'DECLINED', reason: 'insufficient_funds' };
+    return { outcome: "DECLINED", reason: "insufficient_funds" };
   }
 
   private timedOut(): BankAuthResult {
-    return { outcome: 'TIMEOUT', reason: 'bank_timeout' };
+    return { outcome: "TIMEOUT", reason: "bank_timeout" };
   }
 }

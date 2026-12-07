@@ -7,16 +7,16 @@ import {
 } from "@nestjs/common";
 import { Merchant, Prisma } from "@prisma/client";
 import { IdempotencyService } from "../idempotency/idempotency.service";
-import { BankOutcome, MockBankService } from "../mock-bank/mock-bank.service";
+import { MockBankService } from "../mock-bank/mock-bank.service";
 import { PrismaService } from "../prisma/prisma.service";
 import { CreatePaymentInput } from "./create-payment.schema";
 import { PublicPayment, toPublicPayment } from "./payment.serializer";
 import { postCapture } from "../ledger/post-capture";
 import { postRefund } from "../ledger/post-refund";
 import { enqueueWebhook } from "../webhooks/enqueue-webhook";
+import { finalizeAuthorization } from "./finalize-authorization";
 import {
   PaymentStatus,
-  assertTransition,
   canTransition,
   statusAfterRefund,
 } from "./payment-state-machine";
@@ -45,13 +45,6 @@ export interface PaymentResponse {
   /** True when this response was replayed from a previous request with the same key. */
   replayed: boolean;
 }
-
-/** HTTP status stored for each bank outcome. Replays return the same status. */
-const HTTP_STATUS_BY_OUTCOME: Record<BankOutcome, number> = {
-  APPROVED: 201,
-  DECLINED: 402,
-  TIMEOUT: 504,
-};
 
 @Injectable()
 export class PaymentsService {
@@ -117,6 +110,7 @@ export class PaymentsService {
     try {
       // Phase 2
       const bankResult = await this.bank.authorize({
+        paymentId: created.id,
         amount: created.amount,
         currency: created.currency,
         token: input.payment_method_token,
@@ -126,42 +120,20 @@ export class PaymentsService {
         bankResult.outcome === "APPROVED"
           ? PaymentStatus.AUTHORIZED
           : PaymentStatus.FAILED;
-      assertTransition(PaymentStatus.CREATED, next);
-      const httpStatus = HTTP_STATUS_BY_OUTCOME[bankResult.outcome];
 
       // Phase 3
       return await this.prisma.$transaction(
         async (tx: Prisma.TransactionClient) => {
-          const moved = await tx.payment.updateMany({
-            where: { id: created.id, status: PaymentStatus.CREATED },
-            data: {
-              status: next,
-              bankReference: bankResult.reference ?? null,
-              failureReason: bankResult.reason ?? null,
-            },
+          const response = await finalizeAuthorization(tx, this.idempotency, {
+            merchantId: merchant.id,
+            paymentId: created.id,
+            key,
+            result: bankResult,
           });
-          if (moved.count !== 1) {
+          if (!response) {
             throw new ConflictException("Payment state changed concurrently");
           }
-
-          const payment = await tx.payment.findUniqueOrThrow({
-            where: { id: created.id },
-          });
-          const body = toPublicPayment(payment);
-          await enqueueWebhook(tx, {
-            merchantId: merchant.id,
-            type:
-              next === PaymentStatus.AUTHORIZED
-                ? "payment.authorized"
-                : "payment.failed",
-            payment: body,
-          });
-          await this.idempotency.complete(tx, {
-            merchantId: merchant.id,
-            key,
-            response: { status: httpStatus, body },
-          });
-          return { status: httpStatus, body, replayed: false };
+          return { ...response, replayed: false };
         },
       );
     } catch (err) {

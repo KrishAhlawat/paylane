@@ -14,7 +14,8 @@
     "prisma:migrate": "prisma migrate dev",
     "db:up": "docker compose up -d",
     "test:e2e": "jest --config test/jest-e2e.json --runInBand",
-    "merchant:create": "ts-node --transpile-only src/scripts/create-merchant.ts"
+    "merchant:create": "ts-node --transpile-only src/scripts/create-merchant.ts",
+    "reconcile": "ts-node --transpile-only src/scripts/reconcile.ts"
   },
   "dependencies": {
     "@nestjs/common": "^10.4.0",
