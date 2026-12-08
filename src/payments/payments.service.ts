@@ -205,14 +205,10 @@ export class PaymentsService {
         if (!claimed) return null;
 
         const body = await action(tx);
-        await this.idempotency.attachPayment(tx, {
-          merchantId,
-          key,
-          paymentId,
-        });
         await this.idempotency.complete(tx, {
           merchantId,
           key,
+          paymentId,
           response: { status: 200, body },
         });
         return { status: 200, body, replayed: false };

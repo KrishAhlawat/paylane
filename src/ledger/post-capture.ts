@@ -1,14 +1,23 @@
-import { randomUUID } from 'crypto';
-import { AccountType, Prisma } from '@prisma/client';
-import { assertBalanced, LedgerLine } from './assert-balanced';
+import { randomUUID } from "crypto";
+import { AccountType, Prisma } from "@prisma/client";
+import { assertBalanced, LedgerLine } from "./assert-balanced";
 
-/** ON CONFLICT DO NOTHING, so concurrent first-time captures cannot collide on `code`. */
+/**
+ * Accounts are created once and then only read. ON CONFLICT DO NOTHING means
+ * concurrent first-time postings cannot collide on `code`.
+ */
 export async function ensureAccount(
   tx: Prisma.TransactionClient,
   code: string,
   type: AccountType,
 ): Promise<string> {
-  await tx.ledgerAccount.createMany({ data: [{ code, type }], skipDuplicates: true });
+  const existing = await tx.ledgerAccount.findUnique({ where: { code } });
+  if (existing) return existing.id;
+
+  await tx.ledgerAccount.createMany({
+    data: [{ code, type }],
+    skipDuplicates: true,
+  });
   const account = await tx.ledgerAccount.findUniqueOrThrow({ where: { code } });
   return account.id;
 }
@@ -19,13 +28,17 @@ export async function postCapture(
   p: { merchantId: string; paymentId: string; amount: bigint },
 ): Promise<void> {
   const transactionId = randomUUID();
-  const bankClearing = await ensureAccount(tx, 'bank_clearing', 'ASSET');
-  const payable = await ensureAccount(tx, `merchant_payable:${p.merchantId}`, 'LIABILITY');
+  const bankClearing = await ensureAccount(tx, "bank_clearing", "ASSET");
+  const payable = await ensureAccount(
+    tx,
+    `merchant_payable:${p.merchantId}`,
+    "LIABILITY",
+  );
 
   const base = { transactionId, paymentId: p.paymentId, amount: p.amount };
   const lines: (LedgerLine & { accountId: string; paymentId: string })[] = [
-    { ...base, accountId: bankClearing, direction: 'DEBIT' },
-    { ...base, accountId: payable, direction: 'CREDIT' },
+    { ...base, accountId: bankClearing, direction: "DEBIT" },
+    { ...base, accountId: payable, direction: "CREDIT" },
   ];
   assertBalanced(lines);
   await tx.ledgerEntry.createMany({ data: lines });

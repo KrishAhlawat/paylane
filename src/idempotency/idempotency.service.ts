@@ -2,9 +2,9 @@ import {
   ConflictException,
   Injectable,
   UnprocessableEntityException,
-} from '@nestjs/common';
-import { Prisma } from '@prisma/client';
-import { PrismaService } from '../prisma/prisma.service';
+} from "@nestjs/common";
+import { Prisma } from "@prisma/client";
+import { PrismaService } from "../prisma/prisma.service";
 
 export interface StoredResponse {
   status: number;
@@ -64,7 +64,7 @@ export class IdempotencyService {
 
   async complete(
     tx: Prisma.TransactionClient,
-    p: KeyRef & { response: StoredResponse },
+    p: KeyRef & { response: StoredResponse; paymentId?: string },
   ): Promise<void> {
     await tx.idempotencyKey.update({
       where: { merchantId_key: { merchantId: p.merchantId, key: p.key } },
@@ -72,28 +72,33 @@ export class IdempotencyService {
         responseStatus: p.response.status,
         responseBody: p.response.body as Prisma.InputJsonValue,
         lockedAt: null,
+        paymentId: p.paymentId, // left unchanged when undefined
       },
     });
   }
 
   /** Called when claim() returned false. Replays the stored response or throws. */
-  async resolveExisting(p: KeyRef & { requestHash: string }): Promise<StoredResponse> {
+  async resolveExisting(
+    p: KeyRef & { requestHash: string },
+  ): Promise<StoredResponse> {
     const row = await this.prisma.idempotencyKey.findUnique({
       where: { merchantId_key: { merchantId: p.merchantId, key: p.key } },
     });
 
     if (!row) {
       // Only possible if the key was removed between our claim attempt and this read.
-      throw new ConflictException('Idempotency key state changed, please retry the request');
+      throw new ConflictException(
+        "Idempotency key state changed, please retry the request",
+      );
     }
     if (row.requestHash !== p.requestHash) {
       throw new UnprocessableEntityException(
-        'Idempotency-Key was already used with a different request body',
+        "Idempotency-Key was already used with a different request body",
       );
     }
     if (row.responseStatus === null) {
       throw new ConflictException(
-        'A request with this Idempotency-Key is still being processed',
+        "A request with this Idempotency-Key is still being processed",
       );
     }
     return { status: row.responseStatus, body: row.responseBody };
