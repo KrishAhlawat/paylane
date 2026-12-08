@@ -12,6 +12,7 @@ A payment processing service that handles the full life of a payment (authorize,
 | A payment is captured only once | 10 simultaneous captures with different keys, one succeeds |
 | Capture and void cannot both win | The two are raced against each other repeatedly |
 | Every capture balances | One debit and one matching credit per posting |
+| The books stay correct under load | 7,410 payments reconciled with 0 mismatches after a load test |
 
 > Learning/portfolio project. Not a licensed payment aggregator. Never send real card numbers to it (the API rejects anything that is not a `tok_...` test token).
 
@@ -204,6 +205,28 @@ npm run reconcile
 
 Checks every payment against the mock bank's record and the ledger, prints each mismatch and exits with code 1 if there are any. It never changes data.
 
+## Load test
+
+```bash
+npm run build && npm start   # terminal 1
+npm run load                 # terminal 2
+```
+
+Measured on an AMD Ryzen 5 5500U (12 threads), Windows, with the server, load generator and Dockerized Postgres on the same machine. Each create phase runs for 20s, then every created payment is captured once. The mock bank adds 20ms to each create.
+
+| Operation | Connections | req/s | p50 ms | p97.5 ms | p99 ms | Failed |
+|---|---|---|---|---|---|---|
+| Create | 10 | 99 | 97 | 145 | 155 | 0 |
+| Create | 50 | 118 | 416 | 525 | 535 | 0 |
+| Create | 100 | 117 | 813 | 1062 | 1083 | 0 |
+| Capture | 10 | 129 | 72 | 118 | 127 | 0 |
+| Capture | 50 | 137 | 358 | 485 | 522 | 0 |
+| Capture | 100 | 128 | 733 | 1043 | 1084 | 0 |
+
+After the run: 500 duplicate requests across 20 idempotency keys created exactly 20 payments, and 7,410 payments reconciled with 0 mismatches.
+
+**What limits it:** throughput levels off while latency grows with concurrency, so extra requests wait in a queue. Raising Prisma's connection pool to 30 made no clear difference, and commits (3.0ms) cost about the same as a plain round trip (2.7ms). Removing three database calls from capture moved it from about 93–111 req/s (three runs) to 128–137 (one run).
+
 ## Design decisions
 
 - **Money is `BigInt` minor units** in the database; the API exposes integers. Floats lose paise.
@@ -241,7 +264,7 @@ Checks every payment against the mock bank's record and the ledger, prints each 
 - [x] Webhook outbox
 - [x] Signed webhook delivery with retries and dead-letter
 - [x] Reconciliation and recovery job
-- [ ] Load test and numbers
+- [x] Load test and numbers
 
 ## License
 
