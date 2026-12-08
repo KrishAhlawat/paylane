@@ -3,6 +3,7 @@ import { randomUUID } from "crypto";
 import { cpus } from "os";
 import { PrismaClient } from "@prisma/client";
 import autocannon from "autocannon";
+import { checkBooks, checkDuplicates } from "./correctness";
 import {
   generateApiKey,
   generateWebhookSecret,
@@ -103,7 +104,9 @@ async function createAndCapture(
     (res) => ids.push(JSON.parse(res).id),
   );
   if (ids.length < connections) {
-    throw new Error(`only ${ids.length} payments were created, check the server`);
+    throw new Error(
+      `only ${ids.length} payments were created, check the server`,
+    );
   }
 
   // Each payment is captured exactly once.
@@ -121,14 +124,16 @@ async function createAndCapture(
 async function main() {
   const health = await fetch(`${BASE_URL}/health`).catch(() => null);
   if (!health?.ok) {
-    throw new Error(`no server at ${BASE_URL}. Run: npm run build && npm start`);
+    throw new Error(
+      `no server at ${BASE_URL}. Run: npm run build && npm start`,
+    );
   }
 
   const prisma = new PrismaClient();
   try {
     // A merchant with no webhook URL, so this measures the payment path only.
     const apiKey = generateApiKey();
-    await prisma.merchant.create({
+    const merchant = await prisma.merchant.create({
       data: {
         name: `load-${randomUUID()}`,
         apiKeyHash: hashApiKey(apiKey),
@@ -146,6 +151,12 @@ async function main() {
       results.push(...(await createAndCapture(connections, SECONDS, apiKey)));
     }
     console.table(results);
+    const problems = [
+      ...(await checkDuplicates(prisma, BASE_URL, apiKey, merchant.id)),
+      ...(await checkBooks(prisma, merchant.id)),
+    ];
+    for (const problem of problems) console.error(problem);
+    if (problems.length > 0) process.exitCode = 1;
   } finally {
     await prisma.$disconnect();
   }
