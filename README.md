@@ -116,6 +116,7 @@ All endpoints except `/health` need `Authorization: Bearer pl_test_...`. Money i
 | Method | Path | Status |
 |---|---|---|
 | POST | `/payments` | Done. Requires `Idempotency-Key`. Creates and authorizes via the mock bank. |
+| GET | `/payments` | Done. Newest first, cursor pagination, filters. See [List payments](#list-payments). |
 | GET | `/payments/:id` | Done. Scoped to the calling merchant. |
 | POST | `/payments/:id/capture` | Done. Requires `Idempotency-Key`. Full capture, posts to the ledger. |
 | POST | `/payments/:id/void` | Done. Requires `Idempotency-Key`. Only from `AUTHORIZED`. |
@@ -147,6 +148,28 @@ curl -X POST http://localhost:3000/payments \
 ```
 
 Send the same request twice with the same idempotency key and you get the same payment back (response header `Idempotent-Replayed: true`) instead of a second charge.
+
+### List payments
+
+Newest first. Only your own payments are returned.
+
+| Query parameter | Meaning |
+|---|---|
+| `limit` | Page size, 1 to 100, default 20 |
+| `cursor` | The `next_cursor` from the previous page |
+| `status` | One of `CREATED`, `AUTHORIZED`, `CAPTURED`, `PARTIALLY_REFUNDED`, `REFUNDED`, `VOIDED`, `FAILED` |
+| `created_gte`, `created_lte` | Inclusive range, ISO 8601 with a zone, e.g. `2026-12-01T00:00:00Z` |
+
+```bash
+curl "http://localhost:3000/payments?status=CAPTURED&limit=2" \
+  -H "Authorization: Bearer pl_test_..."
+```
+
+```json
+{ "object": "list", "data": [ { "...payment..." } ], "has_more": true, "next_cursor": "eyJ0Ijoi..." }
+```
+
+Keep sending `cursor=<next_cursor>` until `has_more` is `false`. Treat the cursor as opaque. Unknown query parameters are rejected with `400`, so a typo cannot silently return everything.
 
 ### Capture or void a payment
 
@@ -237,6 +260,7 @@ After the run: 500 duplicate requests across 20 idempotency keys created exactly
 - **Ledger invariant:** for every `transactionId`, the sum of debits equals the sum of credits, enforced in code and tested.
 - **Concurrency:** capture and void lock the payment row (`SELECT ... FOR UPDATE`) so they cannot race. Refunds do the same.
 - **Void is local only:** it writes no ledger entries, since no money moved. Known simplification: the mock bank is not told to release the hold.
+- **Keyset pagination, not OFFSET:** `GET /payments` resumes after the last row of the previous page using `(createdAt, id)` as the position, so a deep page costs the same as the first and a payment created between two requests cannot shift or repeat rows. The `id` breaks ties between payments created in the same millisecond. It is backed by a `(merchantId, createdAt DESC, id DESC)` index, and the page fetches `limit + 1` rows to learn whether another page exists without a count query. The cursor is not signed: it only sets a position, and the merchant scope is always applied, so a forged cursor cannot reach another merchant's rows.
 - **Webhook worker:** due rows are claimed with `FOR UPDATE SKIP LOCKED` and leased by moving `nextAttemptAt` forward 60s, then sent outside the transaction. Several workers can run at once without sending a row twice, and a crashed worker's rows become due again.
 
 ## Roadmap
@@ -265,6 +289,7 @@ After the run: 500 duplicate requests across 20 idempotency keys created exactly
 - [x] Signed webhook delivery with retries and dead-letter
 - [x] Reconciliation and recovery job
 - [x] Load test and numbers
+- [x] List payments with cursor pagination and filters
 
 ## License
 
