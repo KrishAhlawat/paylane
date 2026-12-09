@@ -50,7 +50,7 @@ model Payment {
   ledgerEntries     LedgerEntry[]
   webhookDeliveries WebhookDelivery[]
 
-  @@index([merchantId, createdAt])
+  @@index([merchantId, createdAt(sort: Desc), id(sort: Desc)])
   @@index([status])
 }
 
