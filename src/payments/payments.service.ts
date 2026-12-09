@@ -15,6 +15,8 @@ import { postCapture } from "../ledger/post-capture";
 import { postRefund } from "../ledger/post-refund";
 import { enqueueWebhook } from "../webhooks/enqueue-webhook";
 import { finalizeAuthorization } from "./finalize-authorization";
+import { ListPaymentsQuery } from "./list-payments.schema";
+import { ListPage, buildListQuery, toListPage } from "./list-query";
 import {
   PaymentStatus,
   canTransition,
@@ -309,6 +311,17 @@ export class PaymentsService {
       payment: body,
     });
     return body;
+  }
+
+  /** Newest-first page of the merchant's payments, with optional status and date filters. */
+  async list(
+    merchantId: string,
+    query: ListPaymentsQuery,
+  ): Promise<ListPage<PublicPayment>> {
+    const rows = await this.prisma.payment.findMany(
+      buildListQuery(merchantId, query),
+    );
+    return toListPage(rows, query.limit, toPublicPayment);
   }
 
   async get(merchantId: string, id: string): Promise<PublicPayment> {
