@@ -6,6 +6,7 @@ import {
   Headers,
   Param,
   Post,
+  Query,
   Req,
   Res,
   UseGuards,
@@ -16,6 +17,7 @@ import { hashRequest } from "../idempotency/request-hash";
 import { createPaymentSchema } from "./create-payment.schema";
 import { PaymentsService } from "./payments.service";
 import { refundPaymentSchema } from "./refund-payment.schema";
+import { listPaymentsSchema } from "./list-payments.schema";
 
 /** Printable ASCII without spaces, 1-255 chars (UUIDs and similar work well). */
 const IDEMPOTENCY_KEY_PATTERN = /^[\x21-\x7E]{1,255}$/;
@@ -131,6 +133,21 @@ export class PaymentsController {
     res.status(result.status);
     if (result.replayed) res.setHeader("Idempotent-Replayed", "true");
     return result.body;
+  }
+
+  @Get()
+  list(@Req() req: AuthedRequest, @Query() query: unknown) {
+    const parsed = listPaymentsSchema.safeParse(query);
+    if (!parsed.success) {
+      throw new BadRequestException({
+        message: "Invalid query parameters",
+        issues: parsed.error.issues.map((i) => ({
+          path: i.path.join("."),
+          message: i.message,
+        })),
+      });
+    }
+    return this.payments.list(req.merchant.id, parsed.data);
   }
 
   @Get(":id")
