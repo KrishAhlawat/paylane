@@ -187,6 +187,7 @@ export class PaymentsService {
       type: "payment.captured",
       payment: body,
     });
+    await this.faults.hit("capture.commit");
     return body;
   }
 
@@ -310,6 +311,7 @@ export class PaymentsService {
       type: "payment.refunded",
       payment: body,
     });
+    await this.faults.hit("refund.commit");
     return body;
   }
 
