@@ -16,7 +16,8 @@
     "test:e2e": "jest --config test/jest-e2e.json --runInBand",
     "merchant:create": "ts-node --transpile-only src/scripts/create-merchant.ts",
     "reconcile": "ts-node --transpile-only src/scripts/reconcile.ts",
-    "load": "ts-node --transpile-only load/load-test.ts"
+    "load": "ts-node --transpile-only load/load-test.ts",
+    "chaos": "ts-node --transpile-only load/chaos.ts"
   },
   "dependencies": {
     "@nestjs/common": "^10.4.0",

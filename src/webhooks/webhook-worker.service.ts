@@ -7,6 +7,7 @@ import {
 import { PrismaService } from "../prisma/prisma.service";
 import { MAX_ATTEMPTS, backoffMs } from "./backoff";
 import { signWebhook } from "./sign";
+import { FaultInjector } from "../faults/fault-injector";
 
 const LEASE_MS = 60_000;
 const REQUEST_TIMEOUT_MS = 5_000;
@@ -24,7 +25,10 @@ export class WebhookWorkerService implements OnModuleInit, OnModuleDestroy {
   private timer?: NodeJS.Timeout;
   private running = false;
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly faults: FaultInjector,
+  ) {}
 
   onModuleInit(): void {
     if (process.env.WEBHOOK_WORKER === "off") return;
@@ -82,6 +86,7 @@ export class WebhookWorkerService implements OnModuleInit, OnModuleDestroy {
     } else {
       const body = JSON.stringify(row.payload);
       try {
+        await this.faults.hit("webhook.send");
         const res = await fetch(merchant.webhookUrl, {
           method: "POST",
           headers: {
@@ -99,6 +104,7 @@ export class WebhookWorkerService implements OnModuleInit, OnModuleDestroy {
 
     const attempts = row.attempts + 1;
     if (error === null) {
+      await this.faults.hit("webhook.ack");
       await this.prisma.webhookDelivery.update({
         where: { id: row.id },
         data: { status: "DELIVERED", attempts, lastError: null },

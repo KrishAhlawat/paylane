@@ -250,6 +250,38 @@ After the run: 500 duplicate requests across 20 idempotency keys created exactly
 
 **What limits it:** throughput levels off while latency grows with concurrency, so extra requests wait in a queue. Raising Prisma's connection pool to 30 made no clear difference, and commits (3.0ms) cost about the same as a plain round trip (2.7ms). Removing three database calls from capture moved it from about 93–111 req/s (three runs) to 128–137 (one run).
 
+## Failure injection
+
+Set `FAULTS` to make chosen points fail or slow down. Format: `point:error:rate` or `point:delay:rate:ms`, comma separated. It is off by default, and the app refuses to start with it when `NODE_ENV=production`.
+
+| Point | What it simulates | Expected result |
+|---|---|---|
+| `bank.request` | The bank never hears about the payment | Recovery marks it `FAILED` |
+| `bank.response` | The bank decides, the answer is lost | Recovery applies the bank's decision |
+| `create.commit` | Dies before the create result commits | Same as above |
+| `capture.commit`, `refund.commit` | Dies before commit | Full rollback, same key can retry |
+| `webhook.send` | Merchant unreachable | Retried with backoff |
+| `webhook.ack` | Delivered, but not recorded | Sent again with the same event `id` |
+
+These are exceptions and delays inside a running process, not a killed process.
+
+### Chaos run
+
+PowerShell, two terminals:
+
+```powershell
+# terminal 1
+$env:FAULTS = "bank.request:error:0.05,bank.response:error:0.05,create.commit:error:0.05,capture.commit:error:0.1"
+$env:RECOVERY_POLL_MS = "1000"
+$env:RECOVERY_STUCK_AFTER_MS = "3000"
+npm run build; npm start
+
+# terminal 2
+npm run chaos
+```
+
+It creates and captures 500 payments, retrying with the same idempotency key, then checks for duplicates, stuck payments and reconciliation mismatches.
+
 ## Design decisions
 
 - **Money is `BigInt` minor units** in the database; the API exposes integers. Floats lose paise.
@@ -290,6 +322,7 @@ After the run: 500 duplicate requests across 20 idempotency keys created exactly
 - [x] Reconciliation and recovery job
 - [x] Load test and numbers
 - [x] List payments with cursor pagination and filters
+- [x] Failure injection and chaos run
 
 ## License
 

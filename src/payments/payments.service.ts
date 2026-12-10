@@ -17,6 +17,7 @@ import { enqueueWebhook } from "../webhooks/enqueue-webhook";
 import { finalizeAuthorization } from "./finalize-authorization";
 import { ListPaymentsQuery } from "./list-payments.schema";
 import { ListPage, buildListQuery, toListPage } from "./list-query";
+import { FaultInjector } from "../faults/fault-injector";
 import {
   PaymentStatus,
   canTransition,
@@ -56,6 +57,7 @@ export class PaymentsService {
     private readonly prisma: PrismaService,
     private readonly idempotency: IdempotencyService,
     private readonly bank: MockBankService,
+    private readonly faults: FaultInjector,
   ) {}
 
   /**
@@ -111,17 +113,14 @@ export class PaymentsService {
 
     try {
       // Phase 2
+      await this.faults.hit("bank.request");
       const bankResult = await this.bank.authorize({
         paymentId: created.id,
         amount: created.amount,
         currency: created.currency,
         token: input.payment_method_token,
       });
-
-      const next =
-        bankResult.outcome === "APPROVED"
-          ? PaymentStatus.AUTHORIZED
-          : PaymentStatus.FAILED;
+      await this.faults.hit("bank.response");
 
       // Phase 3
       return await this.prisma.$transaction(
@@ -135,6 +134,7 @@ export class PaymentsService {
           if (!response) {
             throw new ConflictException("Payment state changed concurrently");
           }
+          await this.faults.hit("create.commit");
           return { ...response, replayed: false };
         },
       );
@@ -187,6 +187,7 @@ export class PaymentsService {
       type: "payment.captured",
       payment: body,
     });
+    await this.faults.hit("capture.commit");
     return body;
   }
 
@@ -310,6 +311,7 @@ export class PaymentsService {
       type: "payment.refunded",
       payment: body,
     });
+    await this.faults.hit("refund.commit");
     return body;
   }
 
