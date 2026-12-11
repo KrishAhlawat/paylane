@@ -53,13 +53,13 @@ UPI, multi-currency, fraud detection, real card handling, settlement payouts.
 
 ## Stack
 
-NestJS, TypeScript, PostgreSQL (Prisma), Redis, Jest, Docker, GitHub Actions.
+NestJS, TypeScript, PostgreSQL (Prisma), Jest, Docker, GitHub Actions.
 
 ## Quick start
 
 ```bash
 cp .env.example .env
-docker compose up -d          # Postgres (host port 54329) + Redis
+docker compose up -d          # Postgres (host port 54329)
 npm install
 npx prisma generate
 npx prisma migrate dev
@@ -75,11 +75,10 @@ Postgres is published on host port **54329**, not 5432, so it cannot collide wit
 docker build -t paylane .
 docker run --rm -p 3000:3000 --env-file .env \
   -e DATABASE_URL="postgresql://USER:PASS@host.docker.internal:54329/paylane" \
-  -e REDIS_URL="redis://host.docker.internal:6379" \
   paylane
 ```
 
-- `host.docker.internal` lets the container reach the Postgres and Redis started by `docker compose`. Inside a container, `127.0.0.1` points at the container itself.
+- `host.docker.internal` lets the container reach the Postgres started by `docker compose`. Inside a container, `127.0.0.1` points at the container itself.
 - Do not wrap values in quotes in `.env` when using `--env-file`; Docker keeps the quotes as part of the value.
 - The container applies pending migrations on startup (`prisma migrate deploy`) and then starts the server.
 
