@@ -106,7 +106,7 @@ npm test            # unit + in-memory HTTP tests, no Docker needed
 npm run test:e2e    # against the real database (docker compose up -d first)
 ```
 
-CI runs the build and the unit tests on every push and pull request. The e2e suite needs Postgres, so it runs locally.
+CI runs the build and unit tests, plus the e2e suite against a Postgres service container, on every push and pull request.
 
 ## API
 
