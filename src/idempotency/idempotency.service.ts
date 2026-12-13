@@ -31,7 +31,8 @@ interface KeyRef {
  * A finished key expires after IDEMPOTENCY_TTL_MS; after that it can be claimed again as
  * a new request. An unfinished key never expires, because recovery still needs it.
  *
- * ON CONFLICT DO NOTHING is used
+ * ON CONFLICT DO NOTHING is used instead of catching a unique-violation error because a
+ * violation aborts the surrounding Postgres transaction.
  */
 @Injectable()
 export class IdempotencyService {

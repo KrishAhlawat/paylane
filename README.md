@@ -97,7 +97,7 @@ Copy `.env.example` to `.env`. Main variables:
 | `IDEMPOTENCY_TTL_MS` | How long a finished key replays its response, default `86400000` (24h) |
 | `IDEMPOTENCY_CLEANUP_POLL_MS` | How often expired keys are deleted, default `3600000` |
 | `IDEMPOTENCY_CLEANUP_WORKER` | Set to `off` to disable the cleanup job |
-| `PORT` | HTTP port,
+| `PORT` | HTTP port, defaults to `3000` |
 | `MOCK_BANK_*_RATE` | Approve / decline / timeout ratios for tokens that are not one of the fixed test tokens |
 
 See `.env.example` for the exact names and defaults.
