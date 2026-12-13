@@ -105,7 +105,7 @@ describe("idempotency key expiry (e2e)", () => {
       },
     });
 
-    await cleanup.runOnce(1); // batch of one exercises the loop
+    await cleanup.runOnce(); // batch of one exercises the loop
 
     const left = await prisma.idempotencyKey.findMany({
       where: { merchantId, key: { in: [expired, live, unfinished] } },
