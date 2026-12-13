@@ -67,8 +67,11 @@ model IdempotencyKey {
   paymentId      String?
   lockedAt       DateTime?
   createdAt      DateTime @default(now())
+  // Set when the response is stored. NULL means still in progress: never expires.
+  expiresAt      DateTime?
 
   @@unique([merchantId, key])
+  @@index([expiresAt])
 }
 
 // The mock bank's own books. No relation to Payment on purpose: a real bank is a
