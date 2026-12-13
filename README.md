@@ -94,6 +94,9 @@ Copy `.env.example` to `.env`. Main variables:
 | `RECOVERY_POLL_MS` | How often the recovery job looks for stuck payments, default `30000` |
 | `RECOVERY_STUCK_AFTER_MS` | Age at which a `CREATED` payment counts as stuck, default `120000` |
 | `RECOVERY_WORKER` | Set to `off` to disable the recovery job |
+| `IDEMPOTENCY_TTL_MS` | How long a finished key replays its response, default `86400000` (24h) |
+| `IDEMPOTENCY_CLEANUP_POLL_MS` | How often expired keys are deleted, default `3600000` |
+| `IDEMPOTENCY_CLEANUP_WORKER` | Set to `off` to disable the cleanup job |
 | `PORT` | HTTP port, defaults to `3000` |
 | `MOCK_BANK_*_RATE` | Approve / decline / timeout ratios for tokens that are not one of the fixed test tokens |
 
@@ -286,6 +289,7 @@ It creates and captures 500 payments, retrying with the same idempotency key, th
 - **Money is `BigInt` minor units** in the database; the API exposes integers. Floats lose paise.
 - **State machine is pure** (`src/payments/payment-state-machine.ts`). Every legal and illegal transition is unit-tested before any database code touches it.
 - **Idempotency** (`src/idempotency/`): a unique `(merchantId, key)` row is claimed with `INSERT ... ON CONFLICT DO NOTHING`, inside the same transaction that creates the payment. Exactly one concurrent request wins the claim. The rest either replay the stored response, get `409` while the original is still running, or get `422` if the body differs. A request body is fingerprinted with a canonical JSON hash, so key order does not matter.
+- **Key expiry:** a key can be replayed for 24 hours after its response is stored. After that it counts as new, so a late retry creates a second payment, or a second partial refund. Clients must finish retrying inside the window. Keys still in progress never expire.
 - **Three-phase create:** (1) one transaction claims the key and inserts the payment as `CREATED`; (2) the bank is called with no transaction held open; (3) one transaction moves `CREATED -> AUTHORIZED/FAILED` with a compare-and-swap on status and stores the response. Failed bank outcomes are stored and replayed too, so retrying with the same key never re-hits the bank. To retry a declined payment, use a new key.
 - **Recovery:** if the process dies between phases 1 and 3, the payment stays `CREATED` and retries get `409`. After two minutes a background job asks the bank what it decided, finishes phase 3 and unlocks the key. If the bank never saw the payment, it records that, so a late authorize cannot approve it, and the payment becomes `FAILED` (`bank_never_received`, replayed as `504`).
 - **Ledger invariant:** for every `transactionId`, the sum of debits equals the sum of credits, enforced in code and tested.

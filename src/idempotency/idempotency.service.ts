@@ -5,6 +5,7 @@ import {
 } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { PrismaService } from "../prisma/prisma.service";
+import { idempotencyTtlMs } from "./expiry";
 
 export interface StoredResponse {
   status: number;
@@ -27,6 +28,9 @@ interface KeyRef {
  *   3. resolveExisting() - for callers that lost the claim: replay the stored response,
  *                   or fail with 409 (original still running) / 422 (different request).
  *
+ * A finished key expires after IDEMPOTENCY_TTL_MS; after that it can be claimed again as
+ * a new request. An unfinished key never expires, because recovery still needs it.
+ *
  * ON CONFLICT DO NOTHING is used instead of catching a unique-violation error because a
  * violation aborts the surrounding Postgres transaction.
  */
@@ -38,6 +42,15 @@ export class IdempotencyService {
     tx: Prisma.TransactionClient,
     p: KeyRef & { requestHash: string },
   ): Promise<boolean> {
+    // Drop an expired row first, so this request can take the key even if the
+    // cleanup job has not run yet. NULL expiresAt never matches `lte`.
+    await tx.idempotencyKey.deleteMany({
+      where: {
+        merchantId: p.merchantId,
+        key: p.key,
+        expiresAt: { lte: new Date() },
+      },
+    });
     const result = await tx.idempotencyKey.createMany({
       data: [
         {
@@ -72,6 +85,7 @@ export class IdempotencyService {
         responseStatus: p.response.status,
         responseBody: p.response.body as Prisma.InputJsonValue,
         lockedAt: null,
+        expiresAt: new Date(Date.now() + idempotencyTtlMs()),
         paymentId: p.paymentId, // left unchanged when undefined
       },
     });

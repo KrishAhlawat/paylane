@@ -99,6 +99,19 @@ class FakeDb {
       }
       return { count };
     },
+    deleteMany: async ({ where }: any) => {
+      const before = this.keys.length;
+      this.keys = this.keys.filter(
+        (k) =>
+          !(
+            k.merchantId === where.merchantId &&
+            k.key === where.key &&
+            k.expiresAt &&
+            k.expiresAt <= where.expiresAt.lte
+          ),
+      );
+      return { count: before - this.keys.length };
+    },
     update: async ({ where, data }: any) =>
       Object.assign(this.findKey(where), data),
     findUnique: async ({ where }: any) => {
@@ -228,6 +241,19 @@ describe("payments HTTP layer (in-memory DB)", () => {
   });
 
   describe("idempotency", () => {
+    it("treats an expired key as a new request", async () => {
+      const first = await post("key-expired", body()).expect(201);
+      db.keys[0].expiresAt = new Date(Date.now() - 1);
+
+      // A different body is accepted too: the old fingerprint is gone.
+      const second = await post("key-expired", body("tok_approve", 500)).expect(
+        201,
+      );
+
+      expect(second.body.id).not.toBe(first.body.id);
+      expect(second.headers["idempotent-replayed"]).toBeUndefined();
+      expect(db.payments).toHaveLength(2);
+    });
     it("replays the stored response and creates one payment", async () => {
       const key = randomUUID();
       const first = await post(key, body()).expect(201);
