@@ -16,7 +16,7 @@ A payment processing service that handles the full life of a payment (authorize,
 
 > Learning/portfolio project. Not a licensed payment aggregator. Never send real card numbers to it (the API rejects anything that is not a `tok_...` test token).
 
-**Contents:** [Why](#why-this-exists) · [Lifecycle](#payment-lifecycle) · [Quick start](#quick-start) · [API](#api) · [Design](#design-decisions) · [Roadmap](#roadmap)
+**Contents:** [Why](#why-this-exists) · [Lifecycle](#payment-lifecycle) ·  · [Architecture](#architecture) · [Quick start](#quick-start) · [API](#api) · [Design](#design-decisions) · [Roadmap](#roadmap)
 
 ## Why this exists
 
@@ -37,6 +37,50 @@ stateDiagram-v2
     PARTIALLY_REFUNDED --> PARTIALLY_REFUNDED
     PARTIALLY_REFUNDED --> REFUNDED
 ```
+
+## Architecture
+
+```mermaid
+flowchart TB
+    Client([Merchant client])
+
+    subgraph App["Paylane (NestJS, one process)"]
+        API["Payments API<br/>auth, validation, idempotency"]
+        Bank["Mock bank"]
+        Hooks["Webhook worker"]
+        Recovery["Recovery job"]
+        Cleanup["Key cleanup job"]
+    end
+
+    Reconcile["Reconcile script<br/>(npm run reconcile)"]
+
+    subgraph DB["PostgreSQL"]
+        Core[("Payments, ledger,<br/>idempotency keys")]
+        Outbox[("Webhook outbox")]
+        Books[("Bank records")]
+    end
+
+    Endpoint([Merchant webhook endpoint])
+
+    Client -->|HTTPS + Idempotency-Key| API
+    API -->|"1. claim key, insert CREATED (tx)"| Core
+    API -->|"2. authorize (no tx open)"| Bank
+    API -->|"3. finalize status, store response (tx)"| Core
+    API -->|same tx as status change| Outbox
+    Bank --> Books
+
+    Hooks -->|"claim due rows (SKIP LOCKED)"| Outbox
+    Hooks -->|signed POST, retries| Endpoint
+
+    Recovery -->|find stuck CREATED, finalize| Core
+    Recovery -->|ask what was decided| Bank
+    Cleanup -->|delete expired keys| Core
+
+    Reconcile -.->|read only| Core
+    Reconcile -.->|read only| Books
+```
+
+The numbered arrows are the create flow. Capture, void and refund each run in a single transaction and do not call the bank.
 
 ## Scope
 
