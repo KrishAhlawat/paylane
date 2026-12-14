@@ -16,7 +16,7 @@ A payment processing service that handles the full life of a payment (authorize,
 
 > Learning/portfolio project. Not a licensed payment aggregator. Never send real card numbers to it (the API rejects anything that is not a `tok_...` test token).
 
-**Contents:** [Why](#why-this-exists) · [Lifecycle](#payment-lifecycle) ·  · [Architecture](#architecture) · [Quick start](#quick-start) · [API](#api) · [Design](#design-decisions) · [Roadmap](#roadmap)
+**Contents:** [Why](#why-this-exists) · [Lifecycle](#payment-lifecycle) · [Architecture](#architecture) · [Quick start](#quick-start) · [API](#api) · [Design](#design-decisions) · [Roadmap](#roadmap)
 
 ## Why this exists
 
