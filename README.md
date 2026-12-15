@@ -370,6 +370,7 @@ It creates and captures 500 payments, retrying with the same idempotency key, th
 - [x] Load test and numbers
 - [x] List payments with cursor pagination and filters
 - [x] Failure injection and chaos run
+- [x] Idempotency key expiry and background cleanup
 
 ## License
 
