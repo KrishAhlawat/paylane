@@ -228,10 +228,25 @@ export class PaymentsService {
   }
 
   /** Releases an authorization. No money moved, so no ledger entries. */
-  void(cmd: VoidPaymentCommand): Promise<PaymentResponse> {
-    return this.runIdempotent(cmd, (tx) =>
+  async void(cmd: VoidPaymentCommand): Promise<PaymentResponse> {
+    const result = await this.runIdempotent(cmd, (tx) =>
       this.voidInTx(tx, cmd.merchantId, cmd.paymentId),
     );
+    // After the commit, so no transaction is held open during the bank call.
+    // Replays run this too, so a retry finishes a release that failed.
+    await this.releaseHold(cmd.paymentId);
+    return result;
+  }
+
+  private async releaseHold(paymentId: string): Promise<void> {
+    try {
+      await this.bank.release(paymentId);
+    } catch (err) {
+      // The void has already committed, so don't fail the request.
+      this.logger.error(
+        `Could not release hold for ${paymentId}: ${String(err)}`,
+      );
+    }
   }
 
   private async voidInTx(
