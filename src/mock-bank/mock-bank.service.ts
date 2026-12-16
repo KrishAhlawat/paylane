@@ -29,16 +29,24 @@ export interface BankRecord extends BankAuthResult {
 export interface BankStore {
   /** Saves the record unless one exists for this paymentId. Returns whichever is stored. */
   saveOnce(record: BankRecord): Promise<BankRecord>;
+  /** Marks an approved hold as released. Safe to call more than once. */
+  release(paymentId: string): Promise<void>;
 }
 
 export class InMemoryBankStore implements BankStore {
   private readonly records = new Map<string, BankRecord>();
+  readonly released = new Set<string>();
 
   async saveOnce(record: BankRecord): Promise<BankRecord> {
     const existing = this.records.get(record.paymentId);
     if (existing) return existing;
     this.records.set(record.paymentId, record);
     return record;
+  }
+  async release(paymentId: string): Promise<void> {
+    if (this.records.get(paymentId)?.outcome === "APPROVED") {
+      this.released.add(paymentId);
+    }
   }
 }
 
@@ -109,6 +117,10 @@ export function mockBankOptionsFromEnv(
  */
 export class MockBankService {
   private readonly options: MockBankOptions;
+
+  release(paymentId: string): Promise<void> {
+    return this.store.release(paymentId);
+  }
 
   constructor(
     options: Partial<MockBankOptions> = {},

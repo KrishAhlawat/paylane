@@ -1,5 +1,5 @@
-import { PrismaService } from '../prisma/prisma.service';
-import { BankOutcome, BankRecord, BankStore } from './mock-bank.service';
+import { PrismaService } from "../prisma/prisma.service";
+import { BankOutcome, BankRecord, BankStore } from "./mock-bank.service";
 
 /** Bank records that survive a restart, which is when recovery needs them. */
 export class PrismaBankStore implements BankStore {
@@ -21,5 +21,11 @@ export class PrismaBankStore implements BankStore {
       reference: row.reference ?? undefined,
       reason: row.reason ?? undefined,
     };
+  }
+  async release(paymentId: string): Promise<void> {
+    await this.prisma.bankTransaction.updateMany({
+      where: { paymentId, outcome: "APPROVED", releasedAt: null },
+      data: { releasedAt: new Date() },
+    });
   }
 }
