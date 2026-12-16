@@ -309,6 +309,26 @@ describe("POST /payments (e2e)", () => {
     const entryCount = (paymentId: string) =>
       prisma.ledgerEntry.count({ where: { paymentId } });
 
+    const releasedAt = async (paymentId: string) =>
+      (await prisma.bankTransaction.findUniqueOrThrow({ where: { paymentId } }))
+        .releasedAt;
+
+    it("releases the bank hold", async () => {
+      const id = await authorized();
+      expect(await releasedAt(id)).toBeNull();
+      await action("void", alice, id).expect(200);
+      expect(await releasedAt(id)).not.toBeNull();
+    });
+
+    it("keeps the first release time on a replay", async () => {
+      const id = await authorized();
+      const key = randomUUID();
+      await action("void", alice, id, key).expect(200);
+      const first = await releasedAt(id);
+      await action("void", alice, id, key).expect(200);
+      expect(await releasedAt(id)).toEqual(first);
+    });
+
     it("voids an authorized payment without ledger entries", async () => {
       const id = await authorized();
       const res = await action("void", alice, id).expect(200);
